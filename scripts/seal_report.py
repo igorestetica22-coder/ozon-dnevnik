@@ -22,8 +22,9 @@ def main():
     args = ap.parse_args()
     payload = Path(args.report).read_bytes()
     report = json.loads(payload)
-    if not report.get("date") or report.get("entity") not in ("WH", "FX"):
-        raise ValueError("Invalid daily report")
+    period = report.get("month") if report.get("kind") == "month" else report.get("date")
+    if not period or report.get("entity") not in ("WH", "FX"):
+        raise ValueError("Invalid report period or entity")
     public = serialization.load_pem_public_key(Path(args.public_key).read_bytes())
     key, iv = os.urandom(32), os.urandom(12)
     wrapped = public.encrypt(

@@ -2,6 +2,7 @@
 """Merge sealed daily reports into a password-encrypted existing Ozon diary."""
 import argparse
 import base64
+import datetime
 import gzip
 import json
 import os
@@ -32,13 +33,26 @@ def decrypt_sealed(path, private_key):
     if sealed.get("gz"):
         plain = gzip.decompress(plain)
     report = json.loads(plain)
-    if not isinstance(report, dict) or not isinstance(report.get("models"), list) or not isinstance(report.get("totals"), dict):
-        raise ValueError("Invalid daily report")
+    if not isinstance(report, dict):
+        raise ValueError("Invalid report")
     if report.get("entity") not in ("WH", "FX"):
         raise ValueError("Invalid entity")
-    import datetime
-    datetime.date.fromisoformat(report["date"])
+    if report.get("kind") == "month":
+        month = report["month"]
+        first = datetime.date.fromisoformat(month + "-01")
+        if first.strftime("%Y-%m") != month or not all(k in report for k in ("sales", "hold", "costTax", "profit", "payout", "period")):
+            raise ValueError("Invalid monthly report")
+    else:
+        datetime.date.fromisoformat(report["date"])
+        if not isinstance(report.get("models"), list) or not isinstance(report.get("totals"), dict):
+            raise ValueError("Invalid daily report")
     return report
+
+
+def report_key(doc):
+    if doc.get("kind") == "month":
+        return ("month", doc.get("month"), doc.get("entity"))
+    return ("day", doc.get("date"), doc.get("entity"))
 
 
 def derive(password, salt, iterations):
@@ -80,9 +94,9 @@ def main():
     private = serialization.load_pem_private_key(ub64(private_b64), password=None)
     docs, iterations = decrypt_diary(Path(args.archive).read_bytes(), password)
     existing = {
-        (doc.get("date"), doc.get("entity")): i
+        report_key(doc): i
         for i, doc in enumerate(docs)
-        if isinstance(doc, dict) and doc.get("date") and doc.get("entity") and doc.get("kind") != "month"
+        if isinstance(doc, dict) and doc.get("entity") and report_key(doc)[1]
     }
     paths = sorted(Path(args.inbox).glob("*.sealed.json"))
     if not paths:
@@ -90,13 +104,13 @@ def main():
     imported = []
     for path in paths:
         report = decrypt_sealed(path, private)
-        key = (report["date"], report["entity"])
+        key = report_key(report)
         if key in existing:
             docs[existing[key]] = report
         else:
             existing[key] = len(docs)
             docs.append(report)
-        imported.append(report["date"] + " " + report["entity"])
+        imported.append(" ".join(key))
     Path(args.output).write_text(
         json.dumps(encrypt_diary(docs, password, iterations), separators=(",", ":")),
         encoding="utf-8",
