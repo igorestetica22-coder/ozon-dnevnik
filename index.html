@@ -193,7 +193,7 @@ const ENT={WH:"ИП Warm Hearts",FX:"ООО Феникс"};
 const NEW=["KY6612","KY6613","KY6614","KY6615","KY6616"];
 const st={reports:{},dates:[],date:null,ent:"WH",open:new Set(),loaded:false};
 try{const e=localStorage.getItem("ozon-ent");if(e&&["WH","FX","ALL","SALES","MONTH"].includes(e))st.ent=e}catch(e){}
-st.period="all";st.salesRange=null;st.metric="rev";st.month=null;st.mEnt="ALL";st.months={};st.mopen=new Set();
+st.period="current";st.salesRange=null;st.metric="rev";st.month=null;st.mEnt="ALL";st.months={};st.mopen=new Set();
 
 const fmt=n=>n==null||!isFinite(n)?"—":Math.round(n).toLocaleString("ru-RU");
 const pct=(n,d=1)=>n==null||!isFinite(n)?"—":(n*100).toLocaleString("ru-RU",{minimumFractionDigits:d,maximumFractionDigits:d})+"%";
@@ -326,7 +326,7 @@ function render(){
   if(st.date)$("datePick").value=st.date;
   if(has){$("datePick").min=st.dates[0];$("datePick").max=st.dates[st.dates.length-1]}
   if(!st.loaded){$("dayTitle").textContent="Загружаю отчёты…";main.append(emptyBox("Загружаю отчёты","Это займёт пару секунд."));return}
-  if(!has){$("dayTitle").textContent="Отчётов пока нет";main.append(emptyBox("Здесь появятся ежедневные отчёты","Попросите Claude в чате «сделай отчёт за вчера», и день добавится сюда."));return}
+  if(!has&&st.ent!=="SALES"){$("dayTitle").textContent="Отчётов пока нет";main.append(emptyBox("Здесь появятся ежедневные отчёты","Попросите Claude в чате «сделай отчёт за вчера», и день добавится сюда."));return}
   if(st.ent==="SALES"){
     const range=salesRange();
     $("dayTitle").textContent="Продажи с "+fullDate(range.from)+" по "+fullDate(range.to)+" (МСК)";
@@ -509,19 +509,34 @@ function bothView(){
   w.append(b,forecasts,trendChart());return w;
 }
 
+function salesMonthRange(offset=0){
+  const parts=new Intl.DateTimeFormat("en-US",{
+    timeZone:"Europe/Moscow",year:"numeric",month:"numeric"
+  }).formatToParts(new Date());
+  const part=type=>Number(parts.find(p=>p.type===type).value);
+  const year=part("year"),month=part("month")-1+offset;
+  // Границы месяца не должны зависеть от часового пояса устройства.
+  const iso=(m,d)=>new Date(Date.UTC(year,m,d)).toISOString().slice(0,10);
+  return {from:iso(month,1),to:iso(month+1,0)};
+}
 function salesRange(){
   if(st.salesRange)return st.salesRange;
+  if(st.period==="previous")return salesMonthRange(-1);
+  if(st.period==="current"||!st.dates.length)return salesMonthRange();
   const start=st.period==="all"?0:Math.max(0,st.dates.length-Number(st.period));
   return {from:st.dates[start],to:st.dates[st.dates.length-1]};
 }
 function salesDateForm(range){
   const form=el("form","sales-range");
   form.setAttribute("aria-label","Диапазон дат");
+  const monthEnd=salesMonthRange().to;
+  const firstMonth=st.dates.length?st.dates[0].slice(0,7)+"-01":null;
   const field=(label,value)=>{
     const wrap=el("label",null,label);
     const input=el("input");
     input.type="date";input.required=true;
-    input.min=st.dates[0];input.max=st.dates[st.dates.length-1];input.value=value;
+    if(firstMonth&&firstMonth<=range.from)input.min=firstMonth;
+    input.max=monthEnd;input.value=value;
     wrap.append(input);form.append(wrap);
     return input;
   };
@@ -540,14 +555,17 @@ function salesDateForm(range){
 }
 function salesView(range){
   const w=el("div","col");
-  const P={"7":"7 дней","14":"14 дней","30":"30 дней","all":"Все дни"};
+  const P=[["current","Этот месяц"],["previous","Прошлый месяц"],
+    ["7","7 дней"],["14","14 дней"],["30","30 дней"],["all","Все дни"]];
   const MET={rev:"Выручка",paid:"Оплачено покупателем",q:"Заказано, шт",profit:"Чистая прибыль",fprofit:"Прибыль 80%"};
   const ctr=el("div","ctrls");
-  const seg=(opts,cur,on)=>{const s=el("div","tabs");Object.entries(opts).forEach(([k,v])=>{const b=el("button","tab",v);b.type="button";b.setAttribute("aria-pressed",String(k===cur));b.setAttribute("aria-selected",String(k===cur));b.addEventListener("click",()=>on(k));s.append(b)});return s};
+  const seg=(opts,cur,on)=>{const s=el("div","tabs");opts.forEach(([k,v])=>{const b=el("button","tab",v);b.type="button";b.setAttribute("aria-pressed",String(k===cur));b.setAttribute("aria-selected",String(k===cur));b.addEventListener("click",()=>on(k));s.append(b)});return s};
   ctr.append(seg(P,st.salesRange?null:st.period,k=>{st.period=k;st.salesRange=null;render()}),salesDateForm(range));
-  w.append(ctr,seg(MET,st.metric,k=>{st.metric=k;render()}));
+  w.append(ctr,seg(Object.entries(MET),st.metric,k=>{st.metric=k;render()}));
   const ds=st.dates.filter(d=>d>=range.from&&d<=range.to);
   if(!ds.length){w.append(emptyBox("За выбранные даты отчётов нет","Выберите другой диапазон дат."));return w}
+  const lastReport=ds[ds.length-1];
+  if(lastReport<range.to)w.append(el("div","note","Последний отчёт за выбранный период — "+fullDate(lastReport)+"."));
   const cabinetTotals={WH:null,FX:null};
   const rows=ds.map(d=>{
     const values={};
@@ -706,7 +724,13 @@ function mAll(months){
     tr.append(el("td",null,mLabel(mk)),el("td",null,fmt(k.rev)),el("td",k.profit<0?"neg":null,fmt(k.profit)));const m=el("td");m.append(mchip(k.m));const rt=el("td");rt.append(roiText(k));tr.append(m,rt);tb.append(tr)});
   return p;
 }
-function setEnt(e){st.ent=e;try{localStorage.setItem("ozon-ent",e)}catch(x){}render()}
+function setEnt(e){
+  if(e==="SALES"){st.period="current";st.salesRange=null}
+  st.ent=e;try{localStorage.setItem("ozon-ent",e)}catch(x){}render();
+}
+window.addEventListener("pageshow",e=>{
+  if(e.persisted&&st.loaded&&st.ent==="SALES")setEnt("SALES");
+});
 document.querySelectorAll(".tab").forEach(t=>t.addEventListener("click",()=>setEnt(t.dataset.ent)));
 $("prevDay").addEventListener("click",()=>{const i=st.dates.indexOf(st.date);if(i>0){st.date=st.dates[i-1];render()}});
 $("nextDay").addEventListener("click",()=>{const i=st.dates.indexOf(st.date);if(i<st.dates.length-1){st.date=st.dates[i+1];render()}});
